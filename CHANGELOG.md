@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`readErrorBody: true`** puts an error response's body on `HttpError.body`: parsed JSON when the response says it's JSON (including `application/problem+json`), otherwise the text. The server's own error code and message are no longer lost.
+- **`withProgress({ upload, download })`** returns a `fetch` that reports progress. Pass it as the `fetch` option. Upload progress uses `XMLHttpRequest` in browsers; download progress works everywhere. Bundlers leave it out of apps that don't import it.
+- **A `fetch` option** replaces the function that sends requests, such as a test mock or a `fetch` with a proxy.
+- **More `fetch` options pass through:** `httpCache` (fetch's `cache` mode, such as `"no-store"`), `referrerPolicy`, `referrer`, `redirect`, `integrity`, and `priority`.
+- **`retryMethods`** sets which methods `retries` applies to. See the retry change below.
+- **`FetchfullyError`** is the base class of all five error classes, for one `instanceof` check.
+- New types: `RequestMethod`, `FetchLike`, `Progress`, and `ProgressHandlers`.
+
+### Changed
+
+- **No default headers.** `Cache-Control: no-cache` is no longer sent. `Content-Type: application/json` is now added only when the body is JSON or a string, as it was before for those bodies. Requests without a body carry only the headers you set, so a plain cross-origin GET needs no CORS preflight, and APIs that only allow `Authorization` and `Content-Type` accept it. `Fetchfully.defaults.headers` is now `{}`.
+- **POST and PATCH are no longer retried by default.** A request that timed out may still have reached the server, and repeating it could act twice, for example by spending a single-use token or sending a second email. `retries` now applies to GET, PUT, and DELETE unless `retryMethods` lists others.
+- **Error bodies that aren't read are now cancelled.** In Node, an unread body held its connection until garbage collection.
+- **Methods in any case are accepted.** `method: "post"` now works like `"POST"`.
+- **Smaller code:** the duplicated shortcut-method, error, interrupt, and response-handling code was merged. An app importing only `Fetchfully` ships 421 bytes less minified than with 1.8.0 (8,540 B), even with the additions above. Gzipped it's 144 bytes more (3,739 B). The package also declares `"sideEffects": false`, so bundlers can drop unused exports.
+
+### Upgrading
+
+- If you relied on `Cache-Control: no-cache` to skip the browser's HTTP cache, set `httpCache: "no-cache"`. It does the same without adding a header, so it doesn't trigger a preflight. Setting the header yourself also still works.
+- If you retry POST or PATCH requests, add them to `retryMethods`, but only for endpoints that are safe to repeat, such as ones that take an idempotency key.
+- If a server requires `Content-Type` on requests without a body, set it in `headers`.
+- In TypeScript, `RequestInterruptStack` and `ResponseInterruptStack` are interfaces now, not classes. Their `use()` and `all()` work as before.
+
 ## 1.8.1 (2026-11-28)
 
 This release fixes a security bug in 1.7.0 and 1.8.0. Upgrade if a request interrupt sets headers. No code changes are needed.

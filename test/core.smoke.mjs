@@ -411,9 +411,11 @@ await run("21. A binary body is sent again on retry", async () => {
     return new Response("ok", { status: 200 });
   });
 
+  // POST is only retried when retryMethods includes it
   const res = await api.post("upload", new Blob(["png-bytes"], { type: "image/png" }), undefined, {
     retries: 1,
     retryDelay: 1,
+    retryMethods: ["POST"],
   });
   const got = await received(calls[1]);
 
@@ -452,25 +454,24 @@ await run("23. An interrupt's header replaces one spelled differently", async ()
 });
 
 await run("24. A header set to undefined is left out", async () => {
-  reset();
-  await api.get("users", undefined, { headers: { "Cache-Control": undefined } });
-  let headers = new Request(calls[0].url, calls[0].init).headers;
-  assert(headers.get("cache-control") === null, `dropped for one call (got ${headers.get("cache-control")})`);
-  assert(headers.get("content-type") === "application/json", "other defaults stay");
+  const tagged = Fetchfully.create({ baseURL: BASE, headers: { "X-Client": "web", "X-Trace": "on" } });
 
-  const lean = Fetchfully.create({
-    baseURL: BASE,
-    headers: { "Content-Type": undefined, "Cache-Control": undefined },
-  });
   reset();
-  await lean.get("users");
-  await lean.post("users", { name: "ada" }, undefined, {
+  await tagged.get("users", undefined, { headers: { "X-Trace": undefined } });
+  let headers = new Request(calls[0].url, calls[0].init).headers;
+  assert(headers.get("x-trace") === null, `dropped for one call (got ${headers.get("x-trace")})`);
+  assert(headers.get("x-client") === "web", "other instance headers stay");
+
+  const silent = Fetchfully.create({ baseURL: BASE, headers: { "Content-Type": undefined } });
+  reset();
+  await silent.post("notes", "plain words");
+  await silent.post("users", { name: "ada" }, undefined, {
     headers: { "Content-Type": "application/json" },
   });
-  headers = new Request(calls[0].url, calls[0].init).headers;
-  assert([...headers].length === 0, `instance-level undefined drops both defaults (got ${JSON.stringify([...headers])})`);
+  const plain = await received(calls[0]);
+  assert(plain.type === "text/plain;charset=UTF-8", `undefined Content-Type stops the JSON label (got ${plain.type})`);
   const post = await received(calls[1]);
-  assert(post.type === "application/json", `a call can set one back (got ${post.type})`);
+  assert(post.type === "application/json", `a call can set it back (got ${post.type})`);
 });
 
 await run("25. Spelling and undefined headers don't split deduplicated requests", async () => {

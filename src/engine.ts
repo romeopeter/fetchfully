@@ -1,5 +1,5 @@
-import requestQuery from "./request-query";
-import mutationQuery from "./mutation-query";
+import parseResponse from "./parse-response";
+import { SAFE_RETRY_METHODS } from "./default-config";
 import { constructUrl } from "./utils/url-parameters";
 import { mergeConfig } from "./utils/mergeConfig";
 import {
@@ -22,6 +22,7 @@ import {
   type FetchfullyResponse,
   type FetchfullyInstance,
   type RequestHeaders,
+  type RequestMethod,
 } from "./types";
 
 /* ------------------------------------------------------------------------------------ */
@@ -56,21 +57,28 @@ const isJsonType = (value: unknown) =>
 // The headers to send:
 // - Names are case-insensitive, so when two differ only in case (one added
 //   by an interrupt, say), the last one wins.
-// - A header set to `undefined` is left out, which drops a default.
-// - The default `Content-Type: application/json` doesn't describe a FormData,
-//   Blob, binary or URLSearchParams body, so it's dropped and fetch() sets the
-//   right one: the multipart boundary, the Blob's own type, or form encoding.
-//   FormData drops any Content-Type, since only fetch() knows the boundary.
+// - A header set to `undefined` is left out.
+// - A JSON or string body is labelled `Content-Type: application/json`
+//   unless a Content-Type was given (`undefined` counts: it means "none").
+//   Requests without a body get no Content-Type, so a simple cross-origin
+//   GET needs no preflight.
+// - `Content-Type: application/json` doesn't describe a FormData, Blob,
+//   binary or URLSearchParams body (an instance may set it for every request),
+//   so it's dropped and fetch() sets the right one: the multipart boundary,
+//   the Blob's own type, or form encoding. FormData drops any Content-Type,
+//   since only fetch() knows the boundary.
 const headersFor = (
   headers: RequestHeaders | undefined,
   body: BodyInit | undefined
 ): RequestHeaders => {
   const nativeBody = body !== undefined && typeof body !== "string";
   const byName = new Map<string, [string, unknown]>();
+  let contentTypeGiven = false;
 
   for (const [name, value] of Object.entries(headers ?? {})) {
     const lowerName = name.toLowerCase();
     byName.delete(lowerName);
+    if (lowerName === "content-type") contentTypeGiven = true;
 
     const dropped =
       value === undefined ||
@@ -79,6 +87,10 @@ const headersFor = (
         (body instanceof FormData || isJsonType(value)));
 
     if (!dropped) byName.set(lowerName, [name, value]);
+  }
+
+  if (typeof body === "string" && !contentTypeGiven) {
+    byName.set("content-type", ["Content-Type", "application/json"]);
   }
 
   return Object.fromEntries(byName.values());
@@ -136,6 +148,9 @@ export function createFetch(
       );
     }
 
+    // fetch() accepts any case; Fetchfully compares methods, so normalise
+    const method = (config.method ?? "GET").toUpperCase() as RequestMethod;
+
     let fullUrl: string;
     let headers: RequestHeaders;
     let fetchConfig: RequestInit;
@@ -146,18 +161,24 @@ export function createFetch(
         queryArrayFormat: config.queryArrayFormat,
       });
 
-      const body = requestBody(config);
+      const body = requestBody({ ...config, method });
       headers = headersFor(config.headers, body);
 
       // No signal here: the in-flight registry gives each network request its
       // own, and this caller's signal only decides when the caller leaves
       fetchConfig = {
-        method: config.method,
+        method,
         body,
         headers,
         credentials: config.credentials,
         keepalive: config.keepalive,
         mode: config.mode,
+        cache: config.httpCache,
+        referrerPolicy: config.referrerPolicy,
+        referrer: config.referrer,
+        redirect: config.redirect,
+        integrity: config.integrity,
+        priority: config.priority,
       };
 
       // Input fetch() would reject (a bad URL, header or mode) fails here as a
@@ -184,7 +205,7 @@ export function createFetch(
 
     // Keyed on the headers actually sent, so spelling and `undefined` values
     // don't split identical requests
-    const isGet = config.method === "GET";
+    const isGet = method === "GET";
     const cacheOptions = isGet && config.cache ? config.cache : null;
     const key =
       isGet && (config.dedupe || cacheOptions)
@@ -196,7 +217,11 @@ export function createFetch(
       if (hit) return runResponseInterrupts(finalize(hit), interrupts.response);
     }
 
-    const maxRetries = config.retries ?? 0;
+    // Only methods that are safe to repeat are retried: a POST that timed
+    // out may still have reached the server
+    const maxRetries = (config.retryMethods ?? SAFE_RETRY_METHODS).includes(method)
+      ? config.retries ?? 0
+      : 0;
     const retryDelay = config.retryDelay ?? 1000;
 
     let result: FetchfullyResponse<T> | undefined;
@@ -228,15 +253,21 @@ export function createFetch(
         const execute = async (signal: AbortSignal) => {
           let originResponse: Response;
 
+          // Read here, not at import, so a fetch set up later (or mocked in a
+          // test) is the one used. Called unbound: browsers reject fetch()
+          // called as a method of another object.
+          const send = config.fetch ?? fetch;
+
           try {
-            originResponse = await fetch(fullUrl, { ...fetchConfig, signal });
+            originResponse = await send(fullUrl, { ...fetchConfig, signal });
           } catch (error) {
             throw fetchFailure(error);
           }
 
-          const response = isGet
-            ? await requestQuery(originResponse)
-            : await mutationQuery(originResponse);
+          const response = await parseResponse(originResponse, {
+            isGet,
+            readErrorBody: config.readErrorBody,
+          });
 
           if (cacheOptions && key !== null && response.isSuccess) {
             cache.write(key, fullUrl, response, epoch);

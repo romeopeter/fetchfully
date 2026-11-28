@@ -10,6 +10,8 @@ export type {
   FetchfullyDefaultInstance,
   RequestOptions,
   RequestBody,
+  RequestMethod,
+  FetchLike,
   Query,
   QueryState,
   QueryListener,
@@ -31,8 +33,13 @@ export { default as Http } from "./fetchfully";
 export { createQuery } from "./query";
 export { combineQueries } from "./combine-queries";
 
+// Upload and download progress, as a `fetch` option
+export { withProgress } from "./progress";
+export type { Progress, ProgressHandlers } from "./progress";
+
 // Error classes, for `res.error instanceof HttpError` and similar checks
 export {
+  FetchfullyError,
   NetworkError,
   HttpError,
   CorsError,
