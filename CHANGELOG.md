@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.1 (2026-11-28)
+
+This release fixes a security bug in 1.7.0 and 1.8.0. Upgrade if a request interrupt sets headers. No code changes are needed.
+
+### Security
+
+- **A header set by a request interrupt leaked into shared defaults.** A call that set no `headers` shared its headers object with the instance's defaults, and an instance that set none shared the global defaults' object. So a request interrupt doing `config.headers["Authorization"] = token`, as the README showed, wrote the token into those defaults. From then on, every instance, and `Fetchfully` itself, sent it with every request, including to other hosts. Each request now gets its own copy of the config, so an interrupt's changes stay in that request.
+  - If your app also calls other hosts through Fetchfully, they may have received the header. Consider rotating the tokens it carried.
+
+### Fixed
+
+- **Setting `signal` on both an instance and a call made the request reject** with `Value of "this" must be of type EventTarget`, instead of sending it. Signals were merged like plain objects. Now the call's signal replaces the instance's. This also affected 1.7.0.
+
 ## 1.8.0 (2026-11-20)
 
 This release adds live request status, request deduplication, and an opt-in response cache. It also fixes bugs in URL building, request bodies, headers, and error handling. JavaScript code written for 1.7.0 keeps working. TypeScript projects may need small changes, listed under [Upgrading from 1.7.0](#upgrading-from-170).
