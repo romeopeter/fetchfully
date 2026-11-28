@@ -19,6 +19,10 @@ export type ParsedResponse<T = any> =
 // A settled response is never in flight, so these are fixed (deprecated fields)
 const settledFlags = { isIdle: true, isLoading: false } as const;
 
+/** A thrown value as an Error: an Error is kept as it is, anything else wrapped. */
+export const toError = (value: unknown): Error =>
+  value instanceof Error ? value : new Error(String(value));
+
 export function successResponse<T>(
   data: T,
   statusCode?: number,

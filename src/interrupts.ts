@@ -5,6 +5,7 @@ import type {
   RequestInterruptHandler,
   ResponseInterruptHandlers,
 } from "./types";
+import { errorResponse, toError } from "./response";
 
 /* ------------------------------------------------------------ */
 
@@ -67,17 +68,26 @@ export async function runRequestInterrupts(
   return c;
 }
 
+// A handler that throws turns the response into an error response with that
+// error, so the promise still resolves, and later handlers get it in
+// `onRejected`. The status code, headers, URL and refetch are kept.
 export async function runResponseInterrupts<T>(
   response: FetchfullyResponse<T>,
   stack: ResponseInterruptStack,
 ): Promise<FetchfullyResponse<T>> {
-  let r = response;
+  let current = response;
   for (const { onFulfilled, onRejected } of stack.all()) {
-    if (r.isError && onRejected) {
-      r = await onRejected(r);
-    } else if (!r.isError && onFulfilled) {
-      r = await onFulfilled(r);
+    const handler = current.isError ? onRejected : onFulfilled;
+    if (!handler) continue;
+
+    try {
+      current = await handler(current);
+    } catch (error) {
+      current = {
+        ...current,
+        ...errorResponse<T>(toError(error), current.statusCode, current.headers),
+      };
     }
   }
-  return r;
+  return current;
 }

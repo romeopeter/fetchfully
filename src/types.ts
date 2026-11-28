@@ -322,10 +322,21 @@ export interface RequestMethods {
 }
 
 // Interrupts (network interceptors) types
+
+/**
+ * Receives the merged config and returns the config to send. If it throws or
+ * rejects, the request isn't sent: it resolves with an error response whose
+ * `error` is the thrown error, which response interrupts see in `onRejected`.
+ */
 export type RequestInterruptHandler = (
   config: FetchfullyConfig,
 ) => FetchfullyConfig | Promise<FetchfullyConfig>;
 
+/**
+ * `onFulfilled` gets success responses and `onRejected` error responses. Each
+ * returns the response to pass on. If one throws, the response becomes an
+ * error response with that error, and later handlers get it in `onRejected`.
+ */
 export type ResponseInterruptHandlers<T = any> = {
   onFulfilled?: (
     response: FetchfullyResponse<T>,

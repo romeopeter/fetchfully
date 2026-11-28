@@ -114,7 +114,7 @@ if (created.error instanceof HttpError && created.error.status === 409) {
 
 These rules cover most of what you need to use Fetchfully correctly.
 
-1. **Requests resolve; they don't reject.** Every outcome is a response with `status: "success"` or `status: "error"`. Only programming errors reject the promise: setting both `baseURL` and `url`, or an interrupt that throws.
+1. **Requests resolve; they don't reject.** Every outcome is a response with `status: "success"` or `status: "error"`, including an error an interrupt throws. Only one mistake rejects the promise: setting both `baseURL` and `url`.
 2. **Check before reading.** Test `res.isSuccess` (or `res.status`) first. On an error, `res.data` is `null` and `res.error` is an `Error`.
 3. **Shortcut arguments:** `get(path, query?, options?)`, `post(path, body?, query?, options?)` (the same for `put` and `patch`), and `delete(path, query?, options?)`.
 4. **Config merges from general to specific:** `Fetchfully.defaults`, then `Fetchfully.create(config)`, then the call's own config, then request interrupts. Objects such as `headers` and `cache` merge key by key, and other values are replaced. Header names match case-insensitively, and a header set to `undefined` isn't sent.
@@ -350,7 +350,8 @@ if (res.isError) {
 - **Error bodies aren't read.** On an `HttpError`, `res.data` is `null`. Use `res.statusCode` and `res.headers`.
 - **Invalid input is never sent.** A malformed URL or header comes back as the runtime's own `TypeError`, and no network request is made.
 - **Other failures keep their own type,** such as the `SyntaxError` from a response labelled JSON that isn't.
-- **Programming errors reject.** Setting both `baseURL` and `url`, or an interrupt that throws, rejects the promise with that error. A query's `run()` catches these too and puts them in `state.error`.
+- **An interrupt's error is a value too.** If an interrupt throws, `res.error` is the error it threw. See [Interrupts that throw](#interrupts-that-throw).
+- **Setting both `baseURL` and `url` rejects** the promise with an `Error`, since it's a mistake in the code rather than a failure. A query's `run()` catches it too and puts it in `state.error`.
 
 ---
 
@@ -439,6 +440,24 @@ api.interrupts.response.use(
     return response;
   },
 );
+```
+
+### Interrupts that throw
+
+An error thrown by an interrupt comes back as `res.error`, as it was thrown. The promise still resolves, so you don't need a `try/catch`.
+
+- **A request interrupt that throws** stops the request: nothing is sent, and later request interrupts don't run. Response interrupts get the error response in `onRejected`, so one handler can deal with every failure. `res.refetch()` runs the request interrupts again.
+- **A response interrupt that throws** turns the response into an error response with that error. Its `statusCode`, `headers`, and `requestUrl` are kept, and later handlers get it in `onRejected`.
+
+```javascript
+api.interrupts.request.use(async (config) => {
+  const token = await refreshToken(); // throws when the session has expired
+  config.headers["Authorization"] = `Bearer ${token}`;
+  return config;
+});
+
+const res = await api.get("/me"); // resolves either way
+if (res.isError) showLogin(res.error.message);
 ```
 
 ### Removing handlers in React
