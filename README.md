@@ -416,7 +416,7 @@ Interrupts run on every request or response of one instance, in the order they w
 
 ### Request interrupts
 
-A request interrupt receives the merged config and returns the config to send. It can be async.
+A request interrupt receives the merged config and returns the config to send. It can be async. The config is a fresh copy for each request, so changing it, including `config.headers`, never affects other requests or the instance's defaults.
 
 ```javascript
 const eject = api.interrupts.request.use(async (config) => {
@@ -824,7 +824,7 @@ npm run build             # writes dist/fetchfully.mjs, dist/fetchfully.cjs, and
 node test/core.smoke.mjs  # run one test file
 ```
 
-The tests run against `dist`, so build first. `test/core`, `test/query`, `test/multi`, and `test/cache` (each `*.smoke.mjs`) use a mocked `fetch` and run offline. `test/interrupts.smoke.mjs` and `test/test-smoke.mjs` call live APIs and need a network connection.
+The tests run against `dist`, so build first. `test/core`, `test/request`, `test/query`, `test/multi`, and `test/cache` (each `*.smoke.mjs`) use a mocked `fetch` and run offline. `test/interrupts.smoke.mjs` and `test/test-smoke.mjs` call live APIs and need a network connection.
 
 `npm publish` runs the build first (`prepublishOnly`), so a release always ships a fresh `dist`. Each release's changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
