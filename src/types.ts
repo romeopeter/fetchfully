@@ -27,24 +27,75 @@ export type RequestBody =
   | URLSearchParams
   | object;
 
+export type RequestMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** A function with `fetch`'s call signature, such as `fetch` itself or `withProgress()`. */
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
 // Fetchfully core configuration
 export type FetchfullyConfig = {
   baseURL?: string;
   url?: string;
   path?: string | string[];
   query?: Record<string, any>;
-  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  method?: RequestMethod;
   /** Ignored for GET. See `RequestBody` for how each kind is sent. */
   body?: RequestBody;
+  /**
+   * Request headers. There are no default headers: `Content-Type:
+   * application/json` is added only when the body is sent as JSON or a
+   * string. Set a header to `undefined` to leave it out.
+   */
   headers?: RequestHeaders;
   credentials?: "same-origin" | "omit" | "include";
   keepalive?: boolean;
   mode?: "same-origin" | "cors" | "no-cors";
+  /**
+   * The browser's HTTP cache mode for this request: fetch's own `cache`
+   * option, such as `"no-store"` or `"no-cache"`. Named `httpCache` because
+   * `cache` is Fetchfully's response cache.
+   */
+  httpCache?: RequestCache;
+  /** How much referrer information to send, as in fetch, e.g. `"no-referrer"`. */
+  referrerPolicy?: ReferrerPolicy;
+  /** The referrer to send, as in fetch. */
+  referrer?: string;
+  /** How to handle redirects, as in fetch: `"follow"` (default), `"error"`, or `"manual"`. */
+  redirect?: RequestRedirect;
+  /** A subresource integrity hash the response must match, as in fetch. */
+  integrity?: string;
+  /** The request's priority relative to others, as in fetch: `"high"`, `"low"`, or `"auto"`. */
+  priority?: RequestPriority;
+  /**
+   * The function that sends the request. Defaults to the global `fetch`.
+   * Pass `withProgress(...)` for upload and download progress, or any
+   * fetch-compatible function (a test mock, a fetch with a proxy).
+   */
+  fetch?: FetchLike;
   timeout?: number;
   signal?: AbortSignal;
   queryArrayFormat?: "brackets" | "comma" | "repeat" | "none";
+  /**
+   * Extra attempts after a `NetworkError` or `TimeoutError`, for the methods
+   * in `retryMethods` only.
+   */
   retries?: number;
   retryDelay?: number;
+  /**
+   * Which methods `retries` applies to. Default: `["GET", "PUT", "DELETE"]`,
+   * the methods that are safe to repeat. POST and PATCH are left out because
+   * a request that timed out may still have reached the server, so repeating
+   * it could act twice (send a second email, spend a single-use token). Add
+   * them only for endpoints that are safe to repeat, such as ones that take
+   * an idempotency key.
+   */
+  retryMethods?: RequestMethod[];
+  /**
+   * Read the body of an HTTP error response into `HttpError.body`: parsed
+   * JSON when the response says it's JSON, otherwise the text. Default:
+   * `false`, so the body is discarded.
+   */
+  readErrorBody?: boolean;
   /**
    * Share one network call between identical GET requests in flight at the
    * same time (same URL, query, headers, credentials, and mode). Each caller
@@ -322,10 +373,21 @@ export interface RequestMethods {
 }
 
 // Interrupts (network interceptors) types
+
+/**
+ * Receives the merged config and returns the config to send. If it throws or
+ * rejects, the request isn't sent: it resolves with an error response whose
+ * `error` is the thrown error, which response interrupts see in `onRejected`.
+ */
 export type RequestInterruptHandler = (
   config: FetchfullyConfig,
 ) => FetchfullyConfig | Promise<FetchfullyConfig>;
 
+/**
+ * `onFulfilled` gets success responses and `onRejected` error responses. Each
+ * returns the response to pass on. If one throws, the response becomes an
+ * error response with that error, and later handlers get it in `onRejected`.
+ */
 export type ResponseInterruptHandlers<T = any> = {
   onFulfilled?: (
     response: FetchfullyResponse<T>,
@@ -335,9 +397,28 @@ export type ResponseInterruptHandlers<T = any> = {
   ) => FetchfullyResponse<T> | Promise<FetchfullyResponse<T>>;
 };
 
+/** Request interrupts of an instance, in the order they were added. */
+export interface RequestInterruptStack {
+  /** Adds a handler and returns a function that removes it. */
+  use(handler: RequestInterruptHandler): () => void;
+  /** The handlers currently added. */
+  all(): RequestInterruptHandler[];
+}
+
+/** Response interrupts of an instance, in the order they were added. */
+export interface ResponseInterruptStack {
+  /** Adds handlers for success and error responses; returns a function that removes them. */
+  use(
+    onFulfilled?: ResponseInterruptHandlers["onFulfilled"],
+    onRejected?: ResponseInterruptHandlers["onRejected"],
+  ): () => void;
+  /** The handlers currently added. */
+  all(): ResponseInterruptHandlers[];
+}
+
 export type Interrupts = {
-  request: import("./interrupts").RequestInterruptStack<RequestInterruptHandler>;
-  response: import("./interrupts").ResponseInterruptStack;
+  request: RequestInterruptStack;
+  response: ResponseInterruptStack;
 };
 
 // Fetchfully instance structure

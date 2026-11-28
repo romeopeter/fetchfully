@@ -1,5 +1,5 @@
-import requestQuery from "./request-query";
-import mutationQuery from "./mutation-query";
+import parseResponse from "./parse-response";
+import { SAFE_RETRY_METHODS } from "./default-config";
 import { constructUrl } from "./utils/url-parameters";
 import { mergeConfig } from "./utils/mergeConfig";
 import {
@@ -8,7 +8,7 @@ import {
   TimeoutError,
   CancelError,
 } from "./utils/custom-request-errors";
-import { errorResponse, type ParsedResponse } from "./response";
+import { errorResponse, toError, type ParsedResponse } from "./response";
 import { attachActionMethods } from "./consumable-methods";
 import { createInFlight, requestKey } from "./in-flight";
 import { createCache } from "./cache";
@@ -22,6 +22,7 @@ import {
   type FetchfullyResponse,
   type FetchfullyInstance,
   type RequestHeaders,
+  type RequestMethod,
 } from "./types";
 
 /* ------------------------------------------------------------------------------------ */
@@ -29,9 +30,6 @@ import {
 // The URL that paths are joined onto: `baseURL` (trailing slashes removed) or `url`
 const baseUrlOf = (config: FetchfullyConfig) =>
   config.baseURL ? config.baseURL.replace(/\/+$/, "") : config.url ?? "";
-
-const toError = (value: unknown): Error =>
-  value instanceof Error ? value : new Error(String(value));
 
 // Bodies fetch() can send as they are
 const isNativeBody = (body: unknown): body is BodyInit =>
@@ -56,21 +54,28 @@ const isJsonType = (value: unknown) =>
 // The headers to send:
 // - Names are case-insensitive, so when two differ only in case (one added
 //   by an interrupt, say), the last one wins.
-// - A header set to `undefined` is left out, which drops a default.
-// - The default `Content-Type: application/json` doesn't describe a FormData,
-//   Blob, binary or URLSearchParams body, so it's dropped and fetch() sets the
-//   right one: the multipart boundary, the Blob's own type, or form encoding.
-//   FormData drops any Content-Type, since only fetch() knows the boundary.
+// - A header set to `undefined` is left out.
+// - A JSON or string body is labelled `Content-Type: application/json`
+//   unless a Content-Type was given (`undefined` counts: it means "none").
+//   Requests without a body get no Content-Type, so a simple cross-origin
+//   GET needs no preflight.
+// - `Content-Type: application/json` doesn't describe a FormData, Blob,
+//   binary or URLSearchParams body (an instance may set it for every request),
+//   so it's dropped and fetch() sets the right one: the multipart boundary,
+//   the Blob's own type, or form encoding. FormData drops any Content-Type,
+//   since only fetch() knows the boundary.
 const headersFor = (
   headers: RequestHeaders | undefined,
   body: BodyInit | undefined
 ): RequestHeaders => {
   const nativeBody = body !== undefined && typeof body !== "string";
   const byName = new Map<string, [string, unknown]>();
+  let contentTypeGiven = false;
 
   for (const [name, value] of Object.entries(headers ?? {})) {
     const lowerName = name.toLowerCase();
     byName.delete(lowerName);
+    if (lowerName === "content-type") contentTypeGiven = true;
 
     const dropped =
       value === undefined ||
@@ -79,6 +84,10 @@ const headersFor = (
         (body instanceof FormData || isJsonType(value)));
 
     if (!dropped) byName.set(lowerName, [name, value]);
+  }
+
+  if (typeof body === "string" && !contentTypeGiven) {
+    byName.set("content-type", ["Content-Type", "application/json"]);
   }
 
   return Object.fromEntries(byName.values());
@@ -118,23 +127,48 @@ export function createFetch(
   async function fetcher<T = any>(
     initConfig: FetchfullyConfig
   ): Promise<FetchfullyResponse<T>> {
-    const merged = mergeConfig(factoryConfig, initConfig);
-    const config = await runRequestInterrupts(merged, interrupts.request);
-
     // Refetching always goes to the network; with caching on, it skips the
     // cache read but still updates the stored entry
-    const refetch = (override?: Partial<FetchfullyConfig>) =>
-      fetcher<T>({
-        ...initConfig,
-        ...(config.cache ? { cache: { ...config.cache, staleTime: 0 } } : {}),
-        ...override,
-      });
+    const refetchWith =
+      (cache: FetchfullyConfig["cache"]) => (override?: Partial<FetchfullyConfig>) =>
+        fetcher<T>({
+          ...initConfig,
+          ...(cache ? { cache: { ...cache, staleTime: 0 } } : {}),
+          ...override,
+        });
+
+    // A failure before anything is sent, as a value that response
+    // interrupts see like any other error
+    const failBeforeSending = (
+      error: unknown,
+      refetch: FetchfullyResponse<T>["refetch"]
+    ): Promise<FetchfullyResponse<T>> =>
+      runResponseInterrupts(
+        { ...errorResponse<T>(toError(error)), refetch },
+        interrupts.response
+      );
+
+    const merged = mergeConfig(factoryConfig, initConfig);
+
+    // A request interrupt that throws, such as a failed token refresh, fails
+    // this request without sending it. refetch() runs the interrupts again.
+    let config: FetchfullyConfig;
+    try {
+      config = await runRequestInterrupts(merged, interrupts.request);
+    } catch (error) {
+      return failBeforeSending(error, refetchWith(merged.cache));
+    }
+
+    const refetch = refetchWith(config.cache);
 
     if (config.baseURL && config.url) {
       throw new Error(
         "Fetchfully: cannot set both 'baseURL' and 'url'. Use 'baseURL' with 'path' for path segments, or 'url' for a full URL."
       );
     }
+
+    // fetch() accepts any case; Fetchfully compares methods, so normalise
+    const method = (config.method ?? "GET").toUpperCase() as RequestMethod;
 
     let fullUrl: string;
     let headers: RequestHeaders;
@@ -146,18 +180,24 @@ export function createFetch(
         queryArrayFormat: config.queryArrayFormat,
       });
 
-      const body = requestBody(config);
+      const body = requestBody({ ...config, method });
       headers = headersFor(config.headers, body);
 
       // No signal here: the in-flight registry gives each network request its
       // own, and this caller's signal only decides when the caller leaves
       fetchConfig = {
-        method: config.method,
+        method,
         body,
         headers,
         credentials: config.credentials,
         keepalive: config.keepalive,
         mode: config.mode,
+        cache: config.httpCache,
+        referrerPolicy: config.referrerPolicy,
+        referrer: config.referrer,
+        redirect: config.redirect,
+        integrity: config.integrity,
+        priority: config.priority,
       };
 
       // Input fetch() would reject (a bad URL, header or mode) fails here as a
@@ -171,8 +211,7 @@ export function createFetch(
     } catch (error) {
       // Invalid input, or a query or body value JSON.stringify can't handle;
       // errors stay values
-      const failed: FetchfullyResponse<T> = { ...errorResponse<T>(toError(error)), refetch };
-      return runResponseInterrupts(failed, interrupts.response);
+      return failBeforeSending(error, refetch);
     }
 
     // Each caller gets its own response object with its own refetch
@@ -184,7 +223,7 @@ export function createFetch(
 
     // Keyed on the headers actually sent, so spelling and `undefined` values
     // don't split identical requests
-    const isGet = config.method === "GET";
+    const isGet = method === "GET";
     const cacheOptions = isGet && config.cache ? config.cache : null;
     const key =
       isGet && (config.dedupe || cacheOptions)
@@ -196,7 +235,11 @@ export function createFetch(
       if (hit) return runResponseInterrupts(finalize(hit), interrupts.response);
     }
 
-    const maxRetries = config.retries ?? 0;
+    // Only methods that are safe to repeat are retried: a POST that timed
+    // out may still have reached the server
+    const maxRetries = (config.retryMethods ?? SAFE_RETRY_METHODS).includes(method)
+      ? config.retries ?? 0
+      : 0;
     const retryDelay = config.retryDelay ?? 1000;
 
     let result: FetchfullyResponse<T> | undefined;
@@ -228,15 +271,21 @@ export function createFetch(
         const execute = async (signal: AbortSignal) => {
           let originResponse: Response;
 
+          // Read here, not at import, so a fetch set up later (or mocked in a
+          // test) is the one used. Called unbound: browsers reject fetch()
+          // called as a method of another object.
+          const send = config.fetch ?? fetch;
+
           try {
-            originResponse = await fetch(fullUrl, { ...fetchConfig, signal });
+            originResponse = await send(fullUrl, { ...fetchConfig, signal });
           } catch (error) {
             throw fetchFailure(error);
           }
 
-          const response = isGet
-            ? await requestQuery(originResponse)
-            : await mutationQuery(originResponse);
+          const response = await parseResponse(originResponse, {
+            isGet,
+            readErrorBody: config.readErrorBody,
+          });
 
           if (cacheOptions && key !== null && response.isSuccess) {
             cache.write(key, fullUrl, response, epoch);

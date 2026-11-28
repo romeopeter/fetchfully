@@ -3,81 +3,74 @@ import type {
   FetchfullyResponse,
   Interrupts,
   RequestInterruptHandler,
+  RequestInterruptStack,
   ResponseInterruptHandlers,
 } from "./types";
+import { errorResponse, toError } from "./response";
 
 /* ------------------------------------------------------------ */
 
-/**
- * Fetchfully InterruptStack class and related functions
- */
-export class RequestInterruptStack<THandler> {
-  private handlers: Map<number, THandler> = new Map();
-  private nextId = 0;
+// Handlers in the order they were added. `use` returns a function that
+// removes exactly the handler it added, even if the same one was added twice.
+function createStack<H>() {
+  const handlers = new Map<number, H>();
+  let nextId = 0;
 
-  use(handler: THandler): () => void {
-    const id = this.nextId++;
-    this.handlers.set(id, handler);
-    return () => {
-      this.handlers.delete(id);
-    };
-  }
-
-  all(): THandler[] {
-    return Array.from(this.handlers.values());
-  }
-}
-
-// Standalone class — same internals as InterruptStack but use() accepts two optional function args
-export class ResponseInterruptStack {
-  private handlers: Map<number, ResponseInterruptHandlers> = new Map();
-  private nextId = 0;
-
-  use(
-    onFulfilled?: ResponseInterruptHandlers["onFulfilled"],
-    onRejected?: ResponseInterruptHandlers["onRejected"]
-  ): () => void {
-    const id = this.nextId++;
-    this.handlers.set(id, { onFulfilled, onRejected });
-    return () => {
-      this.handlers.delete(id);
-    };
-  }
-
-  all(): ResponseInterruptHandlers[] {
-    return Array.from(this.handlers.values());
-  }
+  return {
+    use(handler: H): () => void {
+      const id = nextId++;
+      handlers.set(id, handler);
+      return () => {
+        handlers.delete(id);
+      };
+    },
+    all: (): H[] => [...handlers.values()],
+  };
 }
 
 export function createInterrupts(): Interrupts {
+  const response = createStack<ResponseInterruptHandlers>();
+
   return {
-    request: new RequestInterruptStack<RequestInterruptHandler>(),
-    response: new ResponseInterruptStack(),
+    request: createStack<RequestInterruptHandler>(),
+    response: {
+      use: (onFulfilled, onRejected) => response.use({ onFulfilled, onRejected }),
+      all: response.all,
+    },
   };
 }
 
 export async function runRequestInterrupts(
   config: FetchfullyConfig,
-  stack: RequestInterruptStack<RequestInterruptHandler>,
+  stack: RequestInterruptStack,
 ): Promise<FetchfullyConfig> {
-  let c = config;
+  let current = config;
   for (const handler of stack.all()) {
-    c = await handler(c);
+    current = await handler(current);
   }
-  return c;
+  return current;
 }
 
+// A handler that throws turns the response into an error response with that
+// error, so the promise still resolves, and later handlers get it in
+// `onRejected`. The status code, headers, URL and refetch are kept.
 export async function runResponseInterrupts<T>(
   response: FetchfullyResponse<T>,
-  stack: ResponseInterruptStack,
+  stack: Interrupts["response"],
 ): Promise<FetchfullyResponse<T>> {
-  let r = response;
+  let current = response;
   for (const { onFulfilled, onRejected } of stack.all()) {
-    if (r.isError && onRejected) {
-      r = await onRejected(r);
-    } else if (!r.isError && onFulfilled) {
-      r = await onFulfilled(r);
+    const handler = current.isError ? onRejected : onFulfilled;
+    if (!handler) continue;
+
+    try {
+      current = await handler(current);
+    } catch (error) {
+      current = {
+        ...current,
+        ...errorResponse<T>(toError(error), current.statusCode, current.headers),
+      };
     }
   }
-  return r;
+  return current;
 }

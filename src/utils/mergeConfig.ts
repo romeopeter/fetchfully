@@ -1,8 +1,19 @@
 import type { FetchfullyConfig, RequestHeaders } from "../types";
 
+/* ----------------------------------------------------- */
+
+// Only plain objects ({...}) merge key by key. Anything else, such as a
+// function (`fetch`), an AbortSignal, or a FormData body, is a value that the
+// more specific level replaces whole.
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 // Header names are case-insensitive: a source header replaces any target
 // header with the same name in another spelling, so `content-type` set on a
-// call replaces the default `Content-Type` instead of being sent beside it
+// call replaces an instance's `Content-Type` instead of being sent beside it
 const mergeHeaders = (
   target: RequestHeaders,
   source: RequestHeaders
@@ -15,50 +26,57 @@ const mergeHeaders = (
   return { ...Object.fromEntries(kept), ...source };
 };
 
+const merge = (
+  target: Record<string, unknown>,
+  source: Record<string, unknown>
+): Record<string, unknown> => {
+  for (const key of Object.keys(source)) {
+    const from = source[key];
+    const into = target[key];
+
+    if (isPlainObject(from) && isPlainObject(into)) {
+      target[key] =
+        key === "headers" ? mergeHeaders(into, from) : merge({ ...into }, from);
+    } else {
+      target[key] = from;
+    }
+  }
+  return target;
+};
+
+// A copy whose top-level plain objects (`headers`, `query`, `cache`) are
+// copies too. Without this, a config that doesn't set `headers` would share
+// the base's headers object, and a request interrupt doing
+// `config.headers[...] = x` would write into the instance's (or the global)
+// defaults, sending that header on every later request from every instance.
+// Arrays (`path`, `retryMethods`) are copied for the same reason. `body` is
+// sent as it is, so it isn't copied.
+const copyConfig = (config: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(config).map(([key, value]) => [
+      key,
+      key === "body"
+        ? value
+        : Array.isArray(value)
+          ? [...value]
+          : isPlainObject(value)
+            ? { ...value }
+            : value,
+    ])
+  );
+
 /**
- * Merges instance-specific config to default config.
- * Preserve all default config unless overridden by instance-specific config
+ * Merges a more specific config over a more general one. Plain objects
+ * (`headers`, `query`, `cache`) merge key by key; everything else is replaced.
+ * The result shares no plain objects with either argument, and neither
+ * argument is changed.
  *
- * @param defaultConfig Generic type of T
- * @param instanceConfig Generic type of T
- *
- * @returns Generic type of T
+ * @param baseConfig The more general config, e.g. the instance's
+ * @param overrideConfig The more specific config, e.g. the call's
  */
 export function mergeConfig(
-  defaultConfig: FetchfullyConfig,
-  instanceConfig: Partial<FetchfullyConfig>
+  baseConfig: FetchfullyConfig,
+  overrideConfig: Partial<FetchfullyConfig>
 ): FetchfullyConfig {
-  const isObject = (obj: any): obj is Record<string, any> =>
-    obj instanceof Object && !Array.isArray(obj);
-
-  const merge = (
-    target: FetchfullyConfig,
-    source: Partial<FetchfullyConfig>
-  ): FetchfullyConfig => {
-    for (const key in source) {
-      if (key === "headers" && isObject(source.headers) && isObject(target.headers)) {
-        target.headers = mergeHeaders(target.headers, source.headers);
-      } else if (
-        isObject(source[key as keyof Partial<FetchfullyConfig>]) &&
-        isObject(target[key as keyof FetchfullyConfig])
-      ) {
-        // Recursively merge nested objects
-        //@ts-ignore
-        target[key as keyof FetchfullyConfig] = merge(
-          //@ts-ignore
-          { ...target[key as keyof FetchfullyConfig] },
-          //@ts-ignore
-          source[key as keyof Partial<FetchfullyConfig>]
-        );
-      } else {
-        // Override or add property
-        //@ts-ignore
-        target[key as keyof FetchfullyConfig] =
-          source[key as keyof Partial<FetchfullyConfig>];
-      }
-    }
-    return target;
-  };
-
-  return merge({ ...defaultConfig }, instanceConfig);
+  return merge(copyConfig(baseConfig), copyConfig(overrideConfig)) as FetchfullyConfig;
 }
