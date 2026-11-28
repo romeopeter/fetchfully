@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (2026-11-28)
+
+This release reads error bodies, reports upload and download progress, and passes more `fetch` options through. It changes two defaults: Fetchfully sends no headers you didn't set, and POST and PATCH requests aren't retried. Check [Upgrading](#upgrading) if you relied on either.
 
 ### Added
 
