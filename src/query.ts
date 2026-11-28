@@ -5,6 +5,7 @@ import type {
   QueryListener,
   QueryState,
 } from "./types";
+import { toError } from "./response";
 
 /* ---------------------------------------------------------------------- */
 
@@ -47,9 +48,6 @@ const errorState = <T>(error: Error, data: T | null): QueryState<T> => ({
   isSuccess: false,
   isError: true,
 });
-
-const toError = (value: unknown): Error =>
-  value instanceof Error ? value : new Error(String(value));
 
 /**
  * Creates a framework-agnostic observable request.
@@ -115,8 +113,9 @@ export function createQuery<T = any>(
         ? successState(response.data)
         : errorState(response.error, state.data);
     } catch (error) {
-      // The engine throws on invalid config, and interrupts may throw.
-      // Surface it as state so run() keeps its never-rejects contract.
+      // The engine rejects when both baseURL and url are set, and a fetcher
+      // that's a plain function may throw. Surface it as state so run() keeps
+      // its never-rejects contract.
       next = errorState(toError(error), state.data);
     } finally {
       externalSignal?.removeEventListener("abort", forwardAbort);

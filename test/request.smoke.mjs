@@ -1,6 +1,7 @@
 /**
  * Smoke tests for error bodies, default headers, fetch options, a custom
- * fetch, config isolation, and which methods are retried
+ * fetch, config isolation, which methods are retried, and interrupts that
+ * throw
  *
  * Run: npm run build && node test/request.smoke.mjs
  *
@@ -316,6 +317,77 @@ await run("10. retryMethods opts other methods in", async () => {
   });
   await api({ method: "get", path: "x", retries: 1, retryDelay: 1 });
   assert(calls.length === 2 && calls[0].init.method === "GET", "a lowercase method is normalised");
+});
+
+// ---------------------------------------------------------------
+// Interrupts that throw
+// ---------------------------------------------------------------
+
+class TokenError extends Error {}
+
+await run("11. A request interrupt that throws comes back as res.error", async () => {
+  const authed = Fetchfully.create({ baseURL: BASE });
+  let refreshFails = true;
+  let laterRan = 0;
+  const seen = [];
+  authed.interrupts.request.use(async (config) => {
+    if (refreshFails) throw new TokenError("token refresh failed");
+    config.headers["Authorization"] = "Bearer fresh";
+    return config;
+  });
+  authed.interrupts.request.use((config) => {
+    laterRan++;
+    return config;
+  });
+  authed.interrupts.response.use(undefined, (response) => {
+    seen.push(response.error);
+    return response;
+  });
+
+  reset();
+  const res = await authed.get("me");
+  assert(res.isError && res.error instanceof TokenError && res.error.message === "token refresh failed", "the promise resolves with the thrown error");
+  assert(calls.length === 0 && laterRan === 0, "nothing sent, and later request interrupts skipped");
+  assert(seen.length === 1 && seen[0] === res.error, "response interrupts see it in onRejected");
+
+  refreshFails = false;
+  const again = await res.refetch();
+  assert(again.isSuccess && calls.length === 1 && laterRan === 1, "refetch() runs the interrupts again");
+  assert(sentHeaders().some(([name, value]) => name === "authorization" && value === "Bearer fresh"), "and sends the new token");
+
+  const noSession = Fetchfully.create({ baseURL: BASE });
+  noSession.interrupts.request.use(() => Promise.reject("no session"));
+  const rejected = await noSession.post("notes", { text: "hi" });
+  assert(rejected.error instanceof Error && rejected.error.message === "no session", "a rejected non-Error value is wrapped in an Error");
+});
+
+await run("12. A response interrupt that throws turns the response into an error", async () => {
+  const strict = Fetchfully.create({ baseURL: BASE });
+  const seen = [];
+  strict.interrupts.response.use((response) => {
+    if (!response.data.id) throw new TypeError("response has no id");
+    return response;
+  });
+  strict.interrupts.response.use(undefined, (response) => {
+    seen.push(response);
+    return response;
+  });
+
+  reset(() => json({ name: "no id" }, 200));
+  const res = await strict.get("users/1");
+  assert(res.isError && res.error instanceof TypeError && res.error.message === "response has no id", "the promise resolves with the thrown error");
+  assert(res.status === "error" && !res.isSuccess && res.data === null, "it's a full error response");
+  assert(res.statusCode === 200 && res.headers.get("content-type") === "application/json", "status code and headers kept");
+  assert(res.requestUrl === `${BASE}/users/1` && typeof res.refetch === "function", "requestUrl and refetch kept");
+  assert(seen.length === 1 && seen[0].error === res.error, "a later handler gets it in onRejected");
+
+  const redirecting = Fetchfully.create({ baseURL: BASE });
+  redirecting.interrupts.response.use(undefined, () => {
+    throw new Error("redirect failed");
+  });
+  reset(() => new Response("missing", { status: 404 }));
+  const missing = await redirecting.get("gone");
+  assert(missing.error?.message === "redirect failed" && missing.statusCode === 404, "an onRejected that throws replaces the error");
 });
 
 // ---------------------------------------------------------------

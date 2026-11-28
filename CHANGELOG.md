@@ -18,7 +18,7 @@
 - **POST and PATCH are no longer retried by default.** A request that timed out may still have reached the server, and repeating it could act twice, for example by spending a single-use token or sending a second email. `retries` now applies to GET, PUT, and DELETE unless `retryMethods` lists others.
 - **Error bodies that aren't read are now cancelled.** In Node, an unread body held its connection until garbage collection.
 - **Methods in any case are accepted.** `method: "post"` now works like `"POST"`.
-- **Smaller code:** the duplicated shortcut-method, error, interrupt, and response-handling code was merged. An app importing only `Fetchfully` ships 421 bytes less minified than with 1.8.0 (8,540 B), even with the additions above. Gzipped it's 144 bytes more (3,739 B). The package also declares `"sideEffects": false`, so bundlers can drop unused exports.
+- **Smaller code:** the duplicated shortcut-method, error, interrupt, and response-handling code was merged. An app importing only `Fetchfully` ships 303 bytes less minified than with 1.8.0 (8,648 B against 8,951 B), even with the additions above. Gzipped it's 200 bytes more (3,788 B against 3,588 B). The package also declares `"sideEffects": false`, so bundlers can drop unused exports.
 
 ### Upgrading
 
@@ -29,16 +29,26 @@
 
 ## 1.8.1 (2026-11-28)
 
-This release fixes a security bug in 1.7.0 and 1.8.0. Upgrade if a request interrupt sets headers. No code changes are needed.
+This release fixes a security bug in 1.7.0 and 1.8.0. Upgrade if a request interrupt sets headers. It also returns an error thrown by an interrupt as `res.error` instead of rejecting.
 
 ### Security
 
 - **A header set by a request interrupt leaked into shared defaults.** A call that set no `headers` shared its headers object with the instance's defaults, and an instance that set none shared the global defaults' object. So a request interrupt doing `config.headers["Authorization"] = token`, as the README showed, wrote the token into those defaults. From then on, every instance, and `Fetchfully` itself, sent it with every request, including to other hosts. Each request now gets its own copy of the config, so an interrupt's changes stay in that request.
   - If your app also calls other hosts through Fetchfully, they may have received the header. Consider rotating the tokens it carried.
 
+### Changed
+
+- **An error thrown by an interrupt comes back as `res.error`.** Before, it made the request's promise reject, so an `await` without `try/catch` threw, and in Node the unhandled rejection crashed the process.
+  - A request interrupt that throws, such as a failed token refresh, stops the request before anything is sent. Response interrupts get the error response in `onRejected`, and `res.refetch()` runs the request interrupts again.
+  - A response interrupt that throws turns the response into an error response with that error. Its status code and headers are kept, and later handlers get it in `onRejected`.
+
 ### Fixed
 
 - **Setting `signal` on both an instance and a call made the request reject** with `Value of "this" must be of type EventTarget`, instead of sending it. Signals were merged like plain objects. Now the call's signal replaces the instance's. This also affected 1.7.0.
+
+### Upgrading
+
+- If you wrapped requests in `try/catch` to catch an interrupt's error, check `res.isError` instead. Setting both `baseURL` and `url` still rejects.
 
 ## 1.8.0 (2026-11-20)
 

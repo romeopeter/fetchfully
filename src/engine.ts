@@ -8,7 +8,7 @@ import {
   TimeoutError,
   CancelError,
 } from "./utils/custom-request-errors";
-import { errorResponse, type ParsedResponse } from "./response";
+import { errorResponse, toError, type ParsedResponse } from "./response";
 import { attachActionMethods } from "./consumable-methods";
 import { createInFlight, requestKey } from "./in-flight";
 import { createCache } from "./cache";
@@ -30,9 +30,6 @@ import {
 // The URL that paths are joined onto: `baseURL` (trailing slashes removed) or `url`
 const baseUrlOf = (config: FetchfullyConfig) =>
   config.baseURL ? config.baseURL.replace(/\/+$/, "") : config.url ?? "";
-
-const toError = (value: unknown): Error =>
-  value instanceof Error ? value : new Error(String(value));
 
 // Bodies fetch() can send as they are
 const isNativeBody = (body: unknown): body is BodyInit =>
@@ -130,17 +127,39 @@ export function createFetch(
   async function fetcher<T = any>(
     initConfig: FetchfullyConfig
   ): Promise<FetchfullyResponse<T>> {
-    const merged = mergeConfig(factoryConfig, initConfig);
-    const config = await runRequestInterrupts(merged, interrupts.request);
-
     // Refetching always goes to the network; with caching on, it skips the
     // cache read but still updates the stored entry
-    const refetch = (override?: Partial<FetchfullyConfig>) =>
-      fetcher<T>({
-        ...initConfig,
-        ...(config.cache ? { cache: { ...config.cache, staleTime: 0 } } : {}),
-        ...override,
-      });
+    const refetchWith =
+      (cache: FetchfullyConfig["cache"]) => (override?: Partial<FetchfullyConfig>) =>
+        fetcher<T>({
+          ...initConfig,
+          ...(cache ? { cache: { ...cache, staleTime: 0 } } : {}),
+          ...override,
+        });
+
+    // A failure before anything is sent, as a value that response
+    // interrupts see like any other error
+    const failBeforeSending = (
+      error: unknown,
+      refetch: FetchfullyResponse<T>["refetch"]
+    ): Promise<FetchfullyResponse<T>> =>
+      runResponseInterrupts(
+        { ...errorResponse<T>(toError(error)), refetch },
+        interrupts.response
+      );
+
+    const merged = mergeConfig(factoryConfig, initConfig);
+
+    // A request interrupt that throws, such as a failed token refresh, fails
+    // this request without sending it. refetch() runs the interrupts again.
+    let config: FetchfullyConfig;
+    try {
+      config = await runRequestInterrupts(merged, interrupts.request);
+    } catch (error) {
+      return failBeforeSending(error, refetchWith(merged.cache));
+    }
+
+    const refetch = refetchWith(config.cache);
 
     if (config.baseURL && config.url) {
       throw new Error(
@@ -192,8 +211,7 @@ export function createFetch(
     } catch (error) {
       // Invalid input, or a query or body value JSON.stringify can't handle;
       // errors stay values
-      const failed: FetchfullyResponse<T> = { ...errorResponse<T>(toError(error)), refetch };
-      return runResponseInterrupts(failed, interrupts.response);
+      return failBeforeSending(error, refetch);
     }
 
     // Each caller gets its own response object with its own refetch
